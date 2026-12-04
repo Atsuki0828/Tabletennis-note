@@ -221,6 +221,9 @@ label.ck input{width:20px;height:20px;accent-color:var(--orange)}
 .seat.empty{border-style:dashed;background:#fafbfc}
 .seat.none{border:0;background:transparent}
 .seat.sel{outline:3px solid var(--orange);outline-offset:1px;background:var(--orange-l)}
+#selbar{position:fixed;left:10px;right:10px;bottom:calc(66px + env(safe-area-inset-bottom));z-index:30;background:var(--navy);color:#fff;border-radius:14px;padding:10px 12px;display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.25);max-width:660px;margin:0 auto}
+#selbar span{flex:1}
+#selbar .btn{background:#fff;color:var(--navy);border-color:#fff}
 </style>
 </head>
 <body>
@@ -243,6 +246,7 @@ label.ck input{width:20px;height:20px;accent-color:var(--orange)}
   <button data-act="nav" data-to="cars"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 16V11l2-5h10l2 5v5"/><path d="M3 16h18v3H3z"/><circle cx="7.5" cy="19" r="1.5"/><circle cx="16.5" cy="19" r="1.5"/></svg>配車</button>
   <button data-act="nav" data-to="members"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17.5" cy="9" r="2.5"/><path d="M16 14.2A5 5 0 0 1 21.5 19"/></svg>部員</button>
 </nav>
+<div id="selbar" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>(()=>{var hB=Object.create;var xv=Object.defineProperty;var dB=Object.getOwnPropertyDescriptor;var fB=Object.getOwnPropertyNames;var pB=Object.getPrototypeOf,mB=Object.prototype.hasOwnProperty;var rr=(i,e)=>()=>{try{return e||i((e={exports:{}}).exports,e),e.exports}catch(t){throw e=0,t}},gB=(i,e)=>{for(var t in e)xv(i,t,{get:e[t],enumerable:!0})},_B=(i,e,t,n)=>{if(e&&typeof e=="object"||typeof e=="function")for(let r of fB(e))!mB.call(i,r)&&r!==t&&xv(i,r,{get:()=>e[r],enumerable:!(n=dB(e,r))||n.enumerable});return i};var xB=(i,e,t)=>(t=i!=null?hB(pB(i)):{},_B(e||!i||!i.__esModule?xv(t,"default",{value:i,enumerable:!0}):t,i));var eT=rr((jQ,w2)=>{w2.exports=function(e){return e===0?"x":e===1?"y":e===2?"z":"c"+(e+1)}});var Vu=rr((YQ,A2)=>{var LG=eT();A2.exports=function(e){return t;function t(n,r){let s=r&&r.indent||0,o=r&&r.join!==void 0?r.join:`
 `,a=Array(s+1).join(" "),l=[];for(let c=0;c<e;++c){let u=LG(c),h=c===0?"":a;l.push(h+n.replace(/{var}/g,u))}return l.join(o)}}});var P2=rr((KQ,Sm)=>{var E2=Vu();Sm.exports=FG;Sm.exports.generateCreateBodyFunctionBody=C2;Sm.exports.getVectorCode=N2;Sm.exports.getBodyCode=R2;function FG(i,e){let t=C2(i,e),{Body:n}=new Function(t)();return n}function C2(i,e){return`
@@ -6111,14 +6115,22 @@ function arrangeTable(ids, t, ctx, rand) {
   for (const c of byC) { centerOrder.push(c); if (k + c < S) centerOrder.push(k + c); }
   const use = centerOrder.slice(0, ids.length);
   const nb = p => { const r = p < k ? 0 : 1, c = p % k, out = []; if (c > 0) out.push(r * k + c - 1); if (c < k - 1) out.push(r * k + c + 1); const o = (1 - r) * k + c; if (o < S) out.push(o); return out.filter(q => q < S); };
+  const gn = ctx.gradeNear || 0;
+  const W = [0, 1.1, 1.3, 6][gn];
+  const lvOf = id => { const g = member(id).grade; return g === 'OB' ? 7 : Number(g); };
   const cost = arr => {
     let x = 0;
     for (let p = 0; p < S; p++) {
       const a = arr[p]; if (!a) continue;
       if (ctx.moods.has(a)) x += 0.6 * Math.abs((p % k) - (k - 1) / 2);
+      if (W) for (let q = p + 1; q < S; q++) {
+        const b = arr[q]; if (!b) continue;
+        const d = Math.abs((p % k) - (q % k)) + ((p < k) !== (q < k) ? 0.8 : 0);
+        x += W * Math.abs(lvOf(a) - lvOf(b)) / Math.max(0.8, d);
+      }
       for (const q of nb(p)) {
         if (q < p) continue; const b = arr[q]; if (!b) continue;
-        if (String(member(a).grade) === String(member(b).grade)) x += 2;
+        if (String(member(a).grade) === String(member(b).grade)) x += [2, 1.2, 0.5, 0][gn];
         if (ctx.sexMode === 'mix') { const sa = mpriv(a).sex, sb = mpriv(b).sex; if (sa && sa === sb) x += 1; }
         if (ctx.moods.has(a) && ctx.moods.has(b)) x += 1.5;
       }
@@ -6143,6 +6155,7 @@ function autoSeat(e) {
   const movers = e.attendees.filter(id => member(id));
   st.seed = (st.seed || 0) + 1;
   const ctx = groupCtx(movers, { sexMode: st.sexMode || '' });
+  ctx.gradeNear = num(st.gradeNear) || 0;
   const r = optimizeGroups(groups, movers, ctx, st.seed * 104729);
   const rand = mkRand(st.seed * 31337);
   st.assign = {};
@@ -6196,10 +6209,11 @@ function viewSeating(e) {
     <button class="btn sm" style="margin:8px 0 10px" data-act="seat-add" data-id="${e.id}">＋ 卓を追加</button>`;
   if (s.tables.length) h += `<div class="seatbar" style="margin:4px 0 10px"><div class="stat"><div class="l">参加</div><b>${n}</b>名</div><div class="stat"><div class="l">席（${s.tables.length}卓）</div><b>${seats}</b>席</div><div class="stat ${diff < 0 ? 'ng' : 'ok'}"><div class="l">${diff < 0 ? '足りない' : '余り'}</div><b>${Math.abs(diff)}</b>席</div></div>`;
   h += sexSelect('seat-sex', e.id, s.sexMode, e.attendees);
-  h += `<p class="tiny muted" style="margin:0 0 8px">NGの人は同じ卓にせず、ムードメーカー（★ ${ctx.moods.size}人）を各卓に散らし、${s.sexMode === 'mix' ? '男女をなるべく混ぜ、' : s.sexMode === 'split' ? '男女で卓を分け、' : ''}そのうえで学年がなるべく混ざるように組みます。卓の中では、隣と向かいが同じ学年にならないように並べ、ムードメーカーは真ん中寄りに置きます。</p>
+  h += `<label class="f" style="margin-bottom:8px"><span>学年が近い人を近くの席に</span><select class="inp" data-chg="seat-near" data-id="${e.id}">${['無', '弱', '中', '強'].map((l, i) => `<option value="${i}" ${(num(s.gradeNear) || 0) === i ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+  h += `<p class="tiny muted" style="margin:0 0 8px">NGの人は同じ卓にせず、ムードメーカー（★ ${ctx.moods.size}人）を各卓に散らし、${s.sexMode === 'mix' ? '男女をなるべく混ぜ、' : s.sexMode === 'split' ? '男女で卓を分け、' : ''}そのうえで学年がなるべく混ざるように組みます。卓の中では、${num(s.gradeNear) ? '学年が近い人ほど近くの席に（強さ：' + ['無', '弱', '中', '強'][num(s.gradeNear)] + '）' : '隣と向かいが同じ学年にならないように'}並べ、ムードメーカーは真ん中寄りに置きます。どの卓に入るかの決め方は変わりません。</p>
     <div class="btns"><button class="btn sm navy" data-act="seat-auto" data-id="${e.id}" ${s.tables.length && n ? '' : 'disabled'}>${assigned ? '別の案で組み直す' : '自動で席を組む'}</button>${assigned ? `<button class="btn sm" data-act="seat-copy" data-id="${e.id}">席表をコピー</button>` : ''}</div>`;
   if (s.tables.length) {
-    h += `<p class="small muted">席をタップして選び、別の席をタップすると入れ替わります（空席なら移動）。未配置の人は名前をタップしてから席をタップします。</p><div class="cars">`;
+    h += `<p class="small muted">席をタップして選ぶと、入れ替える相手を選べます（空席を選べば移動）。未配置の人は名前をタップしてから席をタップします。</p><div class="cars">`;
     for (const t of s.tables) {
       const list = seatedIn(s, t);
       h += `<div class="carbox car"><div class="carbox-h"><span>${esc(t.name)}　${list.length}/${t.seats}人${sexCount(list, s.sexMode)}</span></div>
@@ -6940,6 +6954,16 @@ let lastRoute = null;
 let afterLogin = 'home';
 const route = () => { const h = decodeURIComponent(location.hash.slice(1)); return h || 'home'; };
 function go(r) { if (route() === r) render(); else location.hash = r; }
+function updateSelBar() {
+  const bar = $('#selbar'); if (!bar) return;
+  const r = route();
+  if (!sel || !admin() || !member(sel) || !(r.startsWith('ev-') || r.startsWith('tr-'))) { bar.hidden = true; return; }
+  let msg;
+  if (r.startsWith('ev-')) { const e = evById(r.slice(3)); const seated = e && e.seating && findSeat(e.seating, sel); msg = seated ? `${esc(member(sel).name)}さんと入れ替えたい人の席を選んでください` : `${esc(member(sel).name)}さんを座らせる席を選んでください`; }
+  else msg = `${esc(member(sel).name)}さんを移す車・枠を選んでください`;
+  bar.innerHTML = `<span>${msg}</span><button class="btn sm" data-act="sel-cancel">キャンセル</button>`;
+  bar.hidden = false;
+}
 function setTab(t) { $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.to === t)); }
 function updateHeader() {
   const b = $('#lockBtn'); if (!b) return;
@@ -6968,6 +6992,7 @@ function render() {
   setTab(tab);
   $('.tabs').hidden = !D;
   updateHeader();
+  updateSelBar();
   if (r !== lastRoute) window.scrollTo(0, 0);
   lastRoute = r;
   if (D && admin() && r.startsWith('m-')) requestAnimationFrame(() => mountGraph(false));
@@ -7085,6 +7110,7 @@ const ACT = {
     if (!v) return;
     cp.seats = Math.max(1, num(v.seats) || 1); commit();
   },
+  'sel-cancel': () => { sel = null; render(); },
   pick: (el, ev) => { ev.stopPropagation(); sel = sel === el.dataset.id ? null : el.dataset.id; render(); },
   drop: el => {
     if (!sel) return;
@@ -7256,6 +7282,7 @@ const CHG = {
   paid: el => { const pe = evPriv(el.dataset.ev); if (el.checked) pe.paid[el.dataset.id] = true; else delete pe.paid[el.dataset.id]; commit(); },
   cost: el => { carPriv(el.dataset.tr, el.dataset.car)[el.dataset.f] = el.value === '' ? '' : num(el.value); commit(); },
   'seat-n': el => { const st = seatingOf(evById(el.dataset.id)); const t = st.tables[+el.dataset.i]; if (t) { t.seats = Math.max(1, Math.min(50, num(el.value) || 1)); seatArr(st, t); } commit(); },
+  'seat-near': el => { seatingOf(evById(el.dataset.id)).gradeNear = num(el.value) || 0; commit(); },
   'seat-sex': el => { seatingOf(evById(el.dataset.id)).sexMode = el.value; commit(); },
   'car-sex': el => { trById(el.dataset.id).sexMode = el.value; commit(); },
   mood: el => { mpriv(el.dataset.id).mood = el.checked; commit(); },
