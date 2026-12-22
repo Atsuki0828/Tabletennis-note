@@ -5806,6 +5806,7 @@ function persist() {
     D.meta.updatedAt = Date.now();
     if (admin()) { const box = await Crypto.enc(sess.key, sess.priv); D.sec = { salt: D.sec.salt, iter: D.sec.iter || ITER, iv: box.iv, ct: box.ct }; }
     await Store.save(D);
+    Sync.schedule();
   }).catch(e => { console.error(e); toast('保存に失敗しました'); });
   return persistChain;
 }
@@ -6792,6 +6793,7 @@ function viewConfig() {
   let h = `<div class="page-h"><h1>設定</h1></div>`;
   h += `<div class="card"><h2>保存先</h2><p class="small" style="margin:0">${Store.mode === 'cloud' ? 'あなたのClaudeアカウント（ほかの人からは見えません）' : 'この端末のブラウザ'}</p>${Store.lastError ? '<div class="note ng">直近の保存に失敗しています。書き出してバックアップしてください。</div>' : ''}</div>`;
   if (!admin()) return h + lockCard('設定の変更・書き出し・読み込みは管理者ログイン後に使えます');
+  h += syncConfigCard();
   const st = V().settings;
   h += `<div class="card"><h2>データの書き出し・読み込み</h2>
     <p class="small muted" style="margin-top:0">書き出したファイルの個人情報は暗号化されたままです。幹事の引き継ぎでは、ファイルと管理者パスワードを一緒に渡してください。</p>
@@ -6813,6 +6815,125 @@ function viewConfig() {
   return h;
 }
 
+/* ================= 端末間の共有（GitHub の data ブランチに暗号化して保存） ================= */
+const SYNC = {"repo": "Atsuki0828/tabletennis-note", "branch": "data", "path": "state.json"}; // { repo, branch, path }
+let remoteWrap = null; // 起動時に見つかった共有データ（まだ開いていない）
+const utf8b64 = str => b64(new TextEncoder().encode(str));
+const b64utf8 = s => new TextDecoder().decode(unb64(String(s).replace(/\s/g, '')));
+const Sync = {
+  sha: null, token: null, timer: null, pushing: false, dirty: false, last: null, err: null,
+  on() { return !!(SYNC && this.token && sess.key && D); },
+  url() { return `https://api.github.com/repos/${SYNC.repo}/contents/${SYNC.path}`; },
+  headers(json) { const h = { Accept: 'application/vnd.github+json' }; if (this.token) h.Authorization = 'Bearer ' + this.token; if (json) h['Content-Type'] = 'application/json'; return h; },
+  async fetchRemote() {
+    const r = await fetch(`${this.url()}?ref=${encodeURIComponent(SYNC.branch)}&t=${Date.now()}`, { headers: this.headers(), cache: 'no-store' });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error('GitHub ' + r.status);
+    const j = await r.json();
+    let txt;
+    if (j.content) txt = b64utf8(j.content);
+    else { const r2 = await fetch(j.download_url + '?t=' + Date.now(), { cache: 'no-store' }); txt = await r2.text(); }
+    return { sha: j.sha, wrap: JSON.parse(txt) };
+  },
+  async open(wrap, key) {
+    const doc = await Crypto.dec(key, wrap.data);
+    const token = wrap.tok ? await Crypto.dec(key, wrap.tok) : null;
+    return { doc, token };
+  },
+  schedule() { if (!this.on()) return; this.dirty = true; clearTimeout(this.timer); this.timer = setTimeout(() => this.push(), 2500); },
+  async push() {
+    if (!this.on() || this.pushing) return;
+    this.pushing = true; this.dirty = false;
+    const key = sess.key, token = this.token;
+    try {
+      await persistChain;
+      const wrap = { format: 'takkyu-sync', v: 1, salt: D.sec.salt, iter: D.sec.iter || ITER, updatedAt: D.meta.updatedAt, data: await Crypto.enc(key, D), tok: await Crypto.enc(key, token) };
+      const body = { message: '同期 ' + new Date().toISOString(), content: utf8b64(JSON.stringify(wrap)), branch: SYNC.branch };
+      if (this.sha) body.sha = this.sha;
+      const r = await fetch(this.url(), { method: 'PUT', headers: { Accept: 'application/vnd.github+json', 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body) });
+      if (r.status === 409 || r.status === 422) {
+        this.err = null; this.pushing = false;
+        await this.pull(true);
+        toast('別の端末で先に更新されていたため、最新の内容を読み込みました。直前の変更をもう一度入れてください');
+        return;
+      }
+      if (r.status === 401 || r.status === 403) throw new Error('GitHubの鍵（トークン）が使えません（' + r.status + '）');
+      if (!r.ok) throw new Error('GitHub ' + r.status);
+      const j = await r.json();
+      this.sha = j.content.sha; this.last = Date.now(); this.err = null;
+    } catch (e) {
+      this.err = String(e.message || e); this.dirty = true;
+      toast('共有の保存に失敗しました：' + this.err);
+    } finally { this.pushing = false; syncBadge(); }
+  },
+  async pull(force) {
+    if (!this.on() || this.pushing || (this.dirty && !force)) return;
+    try {
+      const r = await this.fetchRemote();
+      if (!r) return;
+      if (!force && r.sha === this.sha) return;
+      let opened;
+      try { opened = await this.open(r.wrap, sess.key); }
+      catch (e) { logout('別の端末でパスワードが変更されました。新しいパスワードでログインしてください'); return; }
+      await applyDoc(opened.doc, sess.key);
+      this.sha = r.sha; if (opened.token) this.token = opened.token;
+      this.last = Date.now(); this.err = null; this.dirty = false;
+      render();
+    } catch (e) { this.err = String(e.message || e); }
+    finally { syncBadge(); }
+  },
+  // ログイン直後：共有データがあれば鍵を取り出し、新しいほうを使う
+  async afterLogin() {
+    if (!SYNC) return;
+    try {
+      const r = await this.fetchRemote();
+      if (!r) return;
+      let opened;
+      try { opened = await this.open(r.wrap, sess.key); }
+      catch (e) { toast('共有データとパスワードが一致しないため、この端末のデータだけを使っています'); return; }
+      this.token = opened.token; this.sha = r.sha;
+      const remoteAt = (opened.doc.meta && opened.doc.meta.updatedAt) || 0;
+      const localAt = (D.meta && D.meta.updatedAt) || 0;
+      if (remoteAt >= localAt) { await applyDoc(opened.doc, sess.key); render(); }
+      else this.schedule();
+      this.last = Date.now();
+    } catch (e) { this.err = String(e.message || e); }
+    finally { syncBadge(); }
+  }
+};
+async function applyDoc(doc, key) {
+  const priv = await Crypto.dec(key, doc.sec);
+  D = doc; D.pub = normalizePub(D.pub); D.meta = D.meta || {};
+  sess.priv = normalizePriv(priv);
+  await Store.save(D);
+}
+function syncBadge() { const el = $('#syncState'); if (el) el.innerHTML = syncStateHtml(); }
+function syncStateHtml() {
+  if (!SYNC) return '';
+  if (!Sync.token) return '<span class="badge">共有していません</span>';
+  if (Sync.err) return `<span class="badge ng">共有エラー：${esc(Sync.err)}</span>`;
+  if (Sync.pushing || Sync.dirty) return '<span class="badge or">共有に保存中…</span>';
+  return `<span class="badge ok">共有中${Sync.last ? '・' + new Date(Sync.last).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' }) + ' 同期' : ''}</span>`;
+}
+function viewOpenShared() {
+  return `<div class="hero"><h1>${APP}</h1><p class="muted" style="margin:4px 0 0">共有されているデータがあります。</p></div>
+  <div class="card"><h2>共有データを開く</h2>
+    <p class="small muted" style="margin-top:0">ほかの端末で使っている管理者パスワードを入れると、同じデータが開きます。以後この端末での変更も自動で共有されます。</p>
+    <form data-form="open-shared">
+      <label class="f"><span>管理者パスワード</span><input class="inp" type="password" name="pw" autocomplete="current-password" required></label>
+      <p class="error small" style="color:var(--ng)" hidden></p>
+      <button class="btn primary block">開く</button>
+    </form></div>`;
+}
+function syncConfigCard() {
+  if (!SYNC) return '';
+  return `<div class="card"><h2>端末間の共有</h2><div id="syncState" style="margin-bottom:8px">${syncStateHtml()}</div>
+    ${Sync.token ? `<p class="small muted" style="margin-top:0">変更は数秒後に自動で共有され、ほかの端末には開いている間20秒ごとに反映されます。新しい端末では、管理者パスワードを入れるだけで同じデータが開きます。</p>
+      <div class="btns"><button class="btn sm" data-act="sync-now">今すぐ同期</button><button class="btn sm ghost" data-act="sync-token">鍵（トークン）を入れ直す</button></div>`
+    : `<p class="small muted" style="margin-top:0">GitHubの鍵（トークン）を1回だけ入れると、データ（管理者パスワードで暗号化）がリポジトリ ${esc(SYNC.repo)} の ${esc(SYNC.branch)} ブランチに保存され、どの端末からも同じデータを使えるようになります。</p>
+      <button class="btn primary" data-act="sync-token">共有を始める</button>`}</div>`;
+}
+
 /* ================= ルーティングと描画 ================= */
 const main = () => $('#main');
 let lastRoute = null;
@@ -6831,7 +6952,7 @@ function render() {
   const r = route();
   if (r !== lastRoute) { sel = null; if (r.startsWith('m-')) relSel = null; }
   let html = '', tab = '';
-  if (!D) { html = viewSetup(); }
+  if (!D) { html = remoteWrap ? viewOpenShared() : viewSetup(); }
   else if (r === 'login') { html = admin() ? viewHome() : viewLogin(); }
   else if (r === 'home') { tab = 'home'; html = viewHome(); }
   else if (r === 'events') { tab = 'events'; html = viewEvents(); }
@@ -7081,6 +7202,23 @@ const ACT = {
     D.sec = { salt: b64(salt), iter: ITER };
     await persist(); toast('パスワードを変更しました。書き出しファイルも作り直してください');
   },
+  'sync-now': async () => { if (Sync.dirty) await Sync.push(); await Sync.pull(true); if (!Sync.err) toast('同期しました'); },
+  'sync-token': async () => {
+    const v = await formDlg('GitHubの鍵（トークン）', [{ type: 'note', label: `GitHubで作った「Fine-grained personal access token」を貼り付けてください（対象リポジトリ：${SYNC.repo}、権限：Contents を Read and write）。鍵は管理者パスワードで暗号化して保存し、そのままの形ではどこにも残しません。` }, { name: 'tok', label: 'トークン（github_pat_ で始まる文字列）', value: '', required: true }], '確認して保存');
+    if (!v) return;
+    const tok = v.tok.trim();
+    try {
+      const r = await fetch(`https://api.github.com/repos/${SYNC.repo}`, { headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + tok } });
+      if (!r.ok) return toast('この鍵ではリポジトリにアクセスできません（' + r.status + '）');
+      const j = await r.json();
+      if (j.permissions && j.permissions.push === false) return toast('この鍵には書き込み権限がありません。Contents を Read and write にしてください');
+    } catch (e) { return toast('GitHubに接続できませんでした'); }
+    Sync.token = tok;
+    try { const rem = await Sync.fetchRemote(); Sync.sha = rem ? rem.sha : null; } catch (e) { }
+    await Sync.push();
+    if (!Sync.err) toast('共有を始めました。ほかの端末ではパスワードを入れるだけで開けます');
+    render();
+  },
   wipe: async () => {
     if (!await confirmDlg('すべてのデータを削除します。元に戻せません。よろしいですか？', 'すべて削除', true)) return;
     if (!await confirmDlg('本当に削除しますか？', '削除する', true)) return;
@@ -7167,11 +7305,23 @@ const SUBMIT = {
       go('home');
     } catch (e) { err.textContent = e.message || String(e); err.hidden = false; btn.disabled = false; btn.textContent = 'はじめる'; }
   },
+  'open-shared': async f => {
+    const err = $('.error', f); err.hidden = true;
+    const btn = $('button', f); btn.disabled = true; btn.textContent = '確認中…';
+    try {
+      const key = await Crypto.derive(f.pw.value, unb64(remoteWrap.wrap.salt), remoteWrap.wrap.iter || ITER);
+      const opened = await Sync.open(remoteWrap.wrap, key);
+      sess.key = key; touch();
+      await applyDoc(opened.doc, key);
+      Sync.token = opened.token; Sync.sha = remoteWrap.sha; Sync.last = Date.now();
+      remoteWrap = null; toast('共有データを開きました'); go('home');
+    } catch (e) { err.textContent = 'パスワードが違います'; err.hidden = false; btn.disabled = false; btn.textContent = '開く'; f.pw.select(); }
+  },
   login: async f => {
     const err = $('.error', f); err.hidden = true;
     const btn = $('button', f); btn.disabled = true; btn.textContent = '確認中…';
     const ok = await doLogin(f.pw.value);
-    if (ok) { toast('ログインしました'); const to = afterLogin && afterLogin !== 'login' ? afterLogin : 'home'; afterLogin = 'home'; go(to); }
+    if (ok) { toast('ログインしました'); Sync.afterLogin(); const to = afterLogin && afterLogin !== 'login' ? afterLogin : 'home'; afterLogin = 'home'; go(to); }
     else { err.textContent = 'パスワードが違います'; err.hidden = false; btn.disabled = false; btn.textContent = 'ログイン'; f.pw.select(); }
   }
 };
@@ -7210,7 +7360,7 @@ async function doLogin(pw) {
     return true;
   } catch (e) { return false; }
 }
-function logout(msg) { destroyGraph(); sess.key = null; sess.priv = null; sel = null; toast(msg || 'ログアウトしました'); render(); }
+function logout(msg) { destroyGraph(); if (Sync.dirty && Sync.on()) { clearTimeout(Sync.timer); Sync.push(); } sess.key = null; sess.priv = null; Sync.token = null; Sync.sha = null; sel = null; toast(msg || 'ログアウトしました'); render(); }
 
 /* ================= イベント配線・起動 ================= */
 document.addEventListener('click', async e => {
@@ -7230,11 +7380,14 @@ document.addEventListener('input', e => { const el = e.target.closest('[data-inp
 document.addEventListener('submit', e => { const f = e.target.closest('[data-form]'); if (!f) return; e.preventDefault(); touch(); SUBMIT[f.dataset.form](f); });
 ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(t => document.addEventListener(t, touch, { passive: true }));
 setInterval(() => { if (admin() && Date.now() - sess.last > AUTO_LOGOUT_MS) logout('15分操作がなかったためログアウトしました'); }, 20000);
+setInterval(() => { if (document.visibilityState === 'visible' && !document.querySelector('.ov')) Sync.pull(false); }, 20000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { if (Sync.dirty) { clearTimeout(Sync.timer); Sync.push(); } } else Sync.pull(false); });
 
 (async function boot() {
   await Store.init();
   const doc = await Store.load();
   if (doc && doc.format === 'takkyu-note' && doc.pub && doc.sec) { D = doc; D.pub = normalizePub(D.pub); D.meta = D.meta || {}; }
+  if (SYNC && !D) { try { const r = await Sync.fetchRemote(); if (r && r.wrap && r.wrap.format === 'takkyu-sync') remoteWrap = r; } catch (e) { console.warn(e); } }
   render();
 })();
 })();
