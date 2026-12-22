@@ -5671,6 +5671,7 @@ const KCOLOR = Object.fromEntries(KINDS.map(k => [k.k, k.color]));
 const LINK_TYPES = ['ダブルスのペア', '役職の前任・後任', '同じ研究室', 'その他'];
 const GRADE_COLORS = { OB: '#adb5bd', 6: '#f4a261', 5: '#e9c46a', 4: '#8ecae6', 3: '#90be6d', 2: '#c77dff', 1: '#ff8fab' };
 const SEAT_OPTS = [2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => ({ v: n, l: n + '人乗り' }));
+const BUNDLED_SEED = null;
 const AUTO_LOGOUT_MS = 15 * 60 * 1000;
 
 const ICON = {
@@ -6315,7 +6316,7 @@ function viewSetup() {
     <form data-form="setup">
       <label class="f"><span>管理者パスワード（6文字以上）</span><input class="inp" type="password" name="pw1" autocomplete="new-password" required></label>
       <label class="f"><span>もう一度入力</span><input class="inp" type="password" name="pw2" autocomplete="new-password" required></label>
-      <label class="f"><span>名簿ファイル（takkyu-members-seed.json）</span><input class="inp" type="file" name="seed" accept=".json,application/json"></label>
+      ${BUNDLED_SEED ? `<div class="note info" style="margin:0 0 10px">部員名簿（${BUNDLED_SEED.members.length}名）は最初から入っています。</div><input type="file" name="seed" hidden>` : `<label class="f"><span>名簿ファイル（takkyu-members-seed.json）</span><input class="inp" type="file" name="seed" accept=".json,application/json"></label>`}
       <div class="note warn">パスワードを忘れると、人間関係図や出身校などの個人情報は誰にも復元できません。引き継ぐときは書き出したファイルと一緒にパスワードを渡してください。</div>
       <p class="error small" style="color:var(--ng)" hidden></p>
       <button class="btn primary block" style="margin-top:12px">はじめる</button>
@@ -7151,6 +7152,7 @@ const SUBMIT = {
     if (pw !== f.pw2.value) { err.textContent = '2回の入力が一致しません'; err.hidden = false; return; }
     let seedText = null;
     if (f.seed.files && f.seed.files[0]) seedText = await readFile(f.seed.files[0]);
+    else if (BUNDLED_SEED) seedText = JSON.stringify(BUNDLED_SEED);
     const btn = $('button', f); btn.disabled = true; btn.textContent = '準備中…';
     try {
       const salt = crypto.getRandomValues(new Uint8Array(16));
